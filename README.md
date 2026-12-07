@@ -281,7 +281,9 @@ kubectl apply -f k8s/cronjob.yaml
 
 清单还建了一个 10Mi 的 PVC 挂到容器的 `/data`。续期后的 token 保存在这里，这个 PVC 不能删，删了就得重新从桌面端导一次凭据。
 
-镜像标签当前写的是 `clean-template`，对应这个分支。等默认分支上的镜像发布成功后，可以改成 `latest`。默认策略是 `IfNotPresent`，如果沿用同一个 tag 更新了镜像，需要换一个新 tag 或把策略改成 `Always`。
+镜像标签用的是 `latest`，拉取策略是 `Always`，每次 Job 都会去 GHCR 拉最新的 `latest` 镜像。
+
+这里有个前提：必须把 `main` 设为 GitHub 仓库的默认分支，`Docker` 工作流才会打出 `latest` 标签。如果默认分支还指向 `clean-template`，就到 `Settings → General → Default branch` 改成 `main`，然后重新触发一次 `Docker` 工作流。改完默认分支后，已有的 `latest` 不会自动补上，要重跑工作流。
 
 ## 5. 手动跑一次验证
 

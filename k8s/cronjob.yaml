@@ -32,8 +32,8 @@ spec:
             - name: workbuddy-ghcr
           containers:
             - name: daily
-              image: ghcr.io/heyshuo/my-workbuddy-auto:clean-template
-              imagePullPolicy: IfNotPresent
+              image: ghcr.io/heyshuo/my-workbuddy-auto:latest
+              imagePullPolicy: Always
               env:
                 - name: TZ
                   value: Asia/Shanghai
@@ -82,8 +82,8 @@ spec:
             - name: workbuddy-ghcr
           containers:
             - name: daily
-              image: ghcr.io/heyshuo/my-workbuddy-auto:clean-template
-              imagePullPolicy: IfNotPresent
+              image: ghcr.io/heyshuo/my-workbuddy-auto:latest
+              imagePullPolicy: Always
               env:
                 - name: TZ
                   value: Asia/Shanghai
