@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: workbuddy-state
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Mi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: workbuddy-daily
+spec:
+  timeZone: Asia/Shanghai
+  schedule: "0 7,12 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 1800
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            fsGroup: 1000
+          imagePullSecrets:
+            - name: workbuddy-ghcr
+          containers:
+            - name: daily
+              image: ghcr.io/heyshuo/my-workbuddy-auto:clean-template
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: TZ
+                  value: Asia/Shanghai
+                - name: WB_STATE_DIR
+                  value: /data
+                - name: WORKBUDDY_REFRESH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: workbuddy-secrets
+                      key: WORKBUDDY_REFRESH_TOKEN
+                      optional: true
+                - name: PUSHPLUS_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: workbuddy-secrets
+                      key: PUSHPLUS_TOKEN
+                      optional: true
+              volumeMounts:
+                - name: state
+                  mountPath: /data
+          volumes:
+            - name: state
+              persistentVolumeClaim:
+                claimName: workbuddy-state
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: workbuddy-night
+spec:
+  timeZone: Asia/Shanghai
+  schedule: "30 23 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 1800
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            fsGroup: 1000
+          imagePullSecrets:
+            - name: workbuddy-ghcr
+          containers:
+            - name: daily
+              image: ghcr.io/heyshuo/my-workbuddy-auto:clean-template
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: TZ
+                  value: Asia/Shanghai
+                - name: WB_STATE_DIR
+                  value: /data
+                - name: WORKBUDDY_REFRESH_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: workbuddy-secrets
+                      key: WORKBUDDY_REFRESH_TOKEN
+                      optional: true
+                - name: PUSHPLUS_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: workbuddy-secrets
+                      key: PUSHPLUS_TOKEN
+                      optional: true
+              volumeMounts:
+                - name: state
+                  mountPath: /data
+          volumes:
+            - name: state
+              persistentVolumeClaim:
+                claimName: workbuddy-state

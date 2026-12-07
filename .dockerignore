@@ -1,0 +1,15 @@
+.git
+.github
+__pycache__
+*.pyc
+*.pyo
+.venv
+venv
+wb_refresh_tokens.json
+WORKBUDDY_ACCESS_TOKEN.txt
+README.md
+LICENSE
+wb_refresh_tokens.example.jsonc
+k8s
+Dockerfile
+.dockerignore

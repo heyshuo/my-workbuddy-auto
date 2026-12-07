@@ -50,6 +50,10 @@ Use this template
 
 仅在首次配置 GitHub Secret 时，按系统选择下面一段命令。输出格式为 `手机号:AT:RT`，复制完整一行到第 3 步的 `WORKBUDDY_REFRESH_TOKEN`。
 
+> [!TIP]
+> Windows 用户可以直接用仓库里的 [`extract-token.ps1`](extract-token.ps1)，把脚本复制到 Windows Sandbox 环境运行即可，不必手动复制下面那一大段命令。脚本同样只读取认证文件、不修改客户端状态。
+> 如果 PowerShell 提示执行策略禁止运行，先执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`。
+
 <details>
 <summary><strong>🍎 macOS 获取命令（首次配置）</strong></summary>
 
@@ -857,6 +861,134 @@ Daily
 
 之后它会按照设定时间自动运行，你不需要重复添加 Token，也不需要保持电脑开机。
 
+## 🐳 Docker + k3s 部署
+
+除了 GitHub Actions，也可以把脚本做成镜像，在 k3s 里用 CronJob 定时跑。容器每次跑完就退出，调度交给 k3s。
+
+### 1. 先停用 GitHub Actions 的定时
+
+如果你还在用原来的 `Daily` 工作流，先去仓库的 `Actions` 页面把它禁用。两套调度同时跑同一个账号会互相覆盖 token。
+
+### 2. 发布镜像到 GHCR
+
+仓库里新增了 `.github/workflows/docker.yml`，推送代码到 `main`、`master` 或 `clean-template` 分支会自动构建并推送镜像到 `ghcr.io/heyshuo/my-workbuddy-auto`。也可以在 `Actions` 页面手动点 `Docker → Run workflow` 触发。
+
+镜像标签规则：
+
+| 触发条件 | 标签 |
+| --- | --- |
+| 推 `main` 分支 | `latest`、`main`、`sha-xxxxxxx` |
+| 推 `clean-template` 分支 | `clean-template`、`sha-xxxxxxx` |
+| 推 `v1.2.3` 标签 | `v1.2.3`、`sha-xxxxxxx` |
+
+不需要额外配置 Secret，工作流用内置的 `GITHUB_TOKEN` 推 GHCR。但要在仓库设置里确认 `Settings → Actions → General → Workflow permissions` 是 `Read and write permissions`，否则没有 `packages: write` 权限。
+
+### 3. 准备凭据 Secret
+
+清单里的资源都建在 `default` 命名空间，不用先创建命名空间。
+
+创建一个 Secret，把账号凭据和可选的 PushPlus key 一起放进去。把 `手机号:AT:RT` 换成脚本导出的那一行，多个账号用换行分隔。`PUSHPLUS_TOKEN` 填 PushPlus 官网拿到的 token，不需要通知就留空字符串：
+
+```bash
+kubectl create secret generic workbuddy-secrets \
+  --from-literal=WORKBUDDY_REFRESH_TOKEN='手机号:AT:RT' \
+  --from-literal=PUSHPLUS_TOKEN='你的 PushPlus Token'
+```
+
+这里的两项对应容器里的两个环境变量。清单通过 `secretKeyRef` 注入，并且都设了 `optional: true`，所以 Secret 里少一项也不会让 Pod 起不来。
+
+| Secret 里的 key | 注入的环境变量 | 作用 |
+| --- | --- | --- |
+| `WORKBUDDY_REFRESH_TOKEN` | `WORKBUDDY_REFRESH_TOKEN` | 登录凭据，必填 |
+| `PUSHPLUS_TOKEN` | `PUSHPLUS_TOKEN` | PushPlus 微信通知，可选 |
+
+运行结果会在每次任务结束后推送到微信。想换 key、加上通知或去掉通知，直接改 Secret：
+
+```bash
+kubectl create secret generic workbuddy-secrets \
+  --from-literal=WORKBUDDY_REFRESH_TOKEN='手机号:AT:RT' \
+  --from-literal=PUSHPLUS_TOKEN='新的 PushPlus Token' \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+改完 Secret 后，下一次 Job 会用新值。运行中的 Job 不会自动重读。
+
+如果 GHCR 仓库是私有的，k3s 节点需要 pull secret。到 GitHub `Settings → Developer settings → Personal access tokens` 生成一个带 `read:packages` 权限的 PAT，然后执行：
+
+```bash
+kubectl create secret docker-registry workbuddy-ghcr \
+  --docker-server=ghcr.io \
+  --docker-username=你的 GitHub 用户名 \
+  --docker-password='你的 PAT' \
+  --docker-email=你的邮箱
+```
+
+### 4. 部署 CronJob
+
+```bash
+kubectl apply -f k8s/cronjob.yaml
+```
+
+清单里两条 CronJob 都带 `timeZone: Asia/Shanghai`，镜像标签用的是 `clean-template`，对应当前分支。等你把代码合到默认分支后，可以把标签改成 `latest`。
+
+| CronJob | 北京时间 |
+| --- | --- |
+| `workbuddy-daily` | 每天 07:00、12:00 |
+| `workbuddy-night` | 每天 23:30 |
+
+清单还建了一个 10Mi 的 PVC，挂到容器的 `/data`。续期后的 token 保存在这里。这个 PVC 不能删，删了就等于从头开始。
+
+### 5. 手动跑一次验证
+
+```bash
+kubectl create job --from=cronjob/workbuddy-daily workbuddy-manual
+kubectl logs -l job-name=workbuddy-manual -f
+```
+
+看到任务完成、日志正常输出账号信息就说明部署成功。之后两个 CronJob 会按点自动跑。
+
+### 6. 日常运维
+
+查看最近的 Job：
+
+```bash
+kubectl get cronjob,job,pvc
+```
+
+更新镜像后改 tag（比如换成新的 sha 标签），再应用清单，新 Job 会自动用新镜像：
+
+```bash
+kubectl apply -f k8s/cronjob.yaml
+```
+
+默认策略是 `IfNotPresent`。如果沿用同一个 tag 更新了镜像，需要把策略改成 `Always`，或者换一个新 tag。
+
+查看续期状态，需要进任一 Job 的 Pod：
+
+```bash
+kubectl exec <pod-name> -- cat /data/wb_refresh_tokens.json
+```
+
+### 7. 本地构建验证
+
+不需要 k3s 也能先确认镜像能打出来：
+
+```bash
+docker build -t my-workbuddy-auto:test .
+docker run --rm my-workbuddy-auto:test --query
+```
+
+`--query` 只查积分和用量，不执行任务。真要跑全流程，需要把 token 通过环境变量传进去，并挂一个本地目录保存状态：
+
+```bash
+docker run --rm \
+  -v "$PWD/.wb-state:/data" \
+  -e WORKBUDDY_REFRESH_TOKEN='手机号:AT:RT' \
+  my-workbuddy-auto:test
+```
+
+桌面任务（`RichMeow`、`skill_1`）在 Linux 容器里会自动跳过，这是预期行为，和 GitHub Actions 一样。这两项要一次性在 Windows 桌面端完成。
+
 ## 🔄 Token 为什么不用天天换
 
 第一次运行时，工作流会从 `WORKBUDDY_REFRESH_TOKEN` 读取账号信息。
@@ -915,7 +1047,13 @@ Daily
 ## 📁 仓库里有什么
 
 ```text
-.github/workflows/daily.yml  GitHub Actions 工作流
+.github/workflows/daily.yml  GitHub Actions 签到工作流
+.github/workflows/docker.yml GitHub Actions 镜像发布工作流
+extract-token.ps1            Windows 凭据提取脚本
+Dockerfile                   容器镜像定义
+.dockerignore                镜像构建忽略规则
+docker-entrypoint.sh         容器入口脚本，负责状态恢复和保存
+k8s/cronjob.yaml             k3s 的 PVC 和两条 CronJob（default 命名空间）
 daily.py                     主程序
 requirements.txt             Python 依赖
 wb_refresh_tokens.example.jsonc  多账号填写示例（带注释，不参与运行）
@@ -924,11 +1062,11 @@ LICENSE                      开源许可证
 
 ## 🔐 请认真看这几条
 
-- 从模板创建的运行仓库必须保持 `Private`
-- 不要公开手机号、AT、RT 或 `wb_refresh_tokens.json`
-- 真实 Token 只能放在私有仓库的 `wb_refresh_tokens.json`，不要写进 README、脚本或工作流文件
-- 不要让多个仓库同时运行同一个账号，否则 Token 可能互相覆盖
-- 更换仓库前，先停用旧仓库的 Actions
++ 从模板创建的运行仓库必须保持 `Private`
++ 不要公开手机号、AT、RT 或 `wb_refresh_tokens.json`
++ 真实 Token 只能放在私有仓库的 `wb_refresh_tokens.json`，不要写进 README、脚本或工作流文件
++ 不要让多个仓库同时运行同一个账号，否则 Token 可能互相覆盖
++ 更换仓库前，先停用旧仓库的 Actions
 
 ## ❓ 常见问题
 

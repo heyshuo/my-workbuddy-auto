@@ -1,0 +1,9 @@
+* text=auto
+
+# Unix shell scripts must stay LF or the container entrypoint fails with bad interpreter.
+*.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.ps1 text eol=crlf
