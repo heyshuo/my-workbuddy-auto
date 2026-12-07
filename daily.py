@@ -545,12 +545,21 @@ def queryUsage(s):
 # ---------- 各任务配方（全部经过实测） ----------
 def t_sign(s, uid, nick, log):
     r = s.post(BASE + "/v2/billing/meter/daily-checkin", json={}, timeout=20, verify=False)
-    r.raise_for_status()
-    d = r.json()
-    if d.get("code") in (0, 200):
+    try:
+        d = r.json()
+    except Exception:
+        r.raise_for_status()
+        d = {}
+    code = d.get("code")
+    msg = str(d.get("msg", "") or "")
+    if r.status_code == 200 and code in (0, 200):
         log("   ✅签到成功 +%s积分 连签%s天" % (d.get("data", {}).get("credit", "?"), d.get("data", {}).get("streak_days", "?")))
+    elif r.status_code in (200, 400) and (code == 10001 or "已签到" in msg or "已经签到" in msg or "已签过" in msg):
+        log("   ✅签到: 今日已签到")
+    elif 200 <= r.status_code < 300:
+        log("   ✅签到: %s" % (msg[:40] or "完成"))
     else:
-        log("   ✅签到: %s" % (d.get("msg", "")[:40] or "已签到"))
+        log("   ⚠️签到失败: HTTP %s %s" % (r.status_code, msg[:40]))
 
 
 def t_accept_all(s, uid, nick, log):
@@ -1238,9 +1247,12 @@ def t_first_buddy(s, uid, nick, log):
 
 
 def t_workstation(s, uid, nick, log, tok):
-    """工作台搭建师专家（若任务出现）：优先桌面换血对话，回退遥测"""
+    """工作台搭建师专家（若任务出现）：需 Windows 桌面端，Linux 容器跳过"""
     st, cur, tgt = prog(s, "workstation_expert")
     if st in ("completed", "claimed") or st is None:
+        return
+    if sys.platform != "win32":
+        log("   工作台搭建师: 需 Windows 桌面端，容器跳过")
         return
     log("   检测到工作台搭建师任务，尝试桌面换血对话...")
     # 桌面换血对话（复用 desktop 流程）
@@ -1598,29 +1610,37 @@ def run_account(idx, acc, do_desktop):
         log("── 桌面任务跳过(--no-desktop): RichMeow=%s skill_1=%s ──" % (need_rich, need_skill))
     # 任务
     log("  ☁️ ── 云端任务 ──")
-    t_accept_all(s, uid, nick, log)
-    t_sign(s, uid, nick, log)
-    t_team_3(s, uid, nick, log)
-    t_buddy_apps(s, uid, nick, log)
-    t_theme(s, uid, nick, log)
-    t_library(s, uid, nick, log)
-    t_canvas_automation(s, uid, nick, log)
-    t_expert_5(s, uid, nick, log)
-    t_expert_experience_tasks(s, uid, nick, log)
-    t_template_5(s, uid, nick, log)
-    t_glm52(s, uid, nick, log)
-    t_black_cat(s, uid, nick, log)
-    t_badges(s, uid, nick, log)
-    t_lottery(s, uid, nick, log)
-    t_blindbox(s, uid, nick, log)
-    t_buddy_info(s, uid, nick, log)
-    t_travel(s, uid, nick, log)
-    t_redeem(s, uid, nick, log, streak.get("days"))
-    t_gift_compensation(s, uid, nick, log)
-    t_first_buddy(s, uid, nick, log)
-    t_makeup(s, uid, nick, log)
-    t_workstation(s, uid, nick, log, tok)
-    t_unknown_tasks(s, uid, nick, log)
+    def _safe_step(name, fn):
+        try:
+            fn()
+        except Exception as exc:
+            resp = getattr(exc, "response", None)
+            detail = "HTTP %s" % resp.status_code if resp is not None else type(exc).__name__
+            log("   ⚠️%s异常(%s)，继续其他任务" % (name, detail))
+
+    _safe_step("接受任务", lambda: t_accept_all(s, uid, nick, log))
+    _safe_step("签到", lambda: t_sign(s, uid, nick, log))
+    _safe_step("专家团", lambda: t_team_3(s, uid, nick, log))
+    _safe_step("发现应用", lambda: t_buddy_apps(s, uid, nick, log))
+    _safe_step("主题", lambda: t_theme(s, uid, nick, log))
+    _safe_step("资料库", lambda: t_library(s, uid, nick, log))
+    _safe_step("设计自动化", lambda: t_canvas_automation(s, uid, nick, log))
+    _safe_step("召唤专家", lambda: t_expert_5(s, uid, nick, log))
+    _safe_step("专家体验", lambda: t_expert_experience_tasks(s, uid, nick, log))
+    _safe_step("模板", lambda: t_template_5(s, uid, nick, log))
+    _safe_step("模型对话", lambda: t_glm52(s, uid, nick, log))
+    _safe_step("夜猫子", lambda: t_black_cat(s, uid, nick, log))
+    _safe_step("徽章", lambda: t_badges(s, uid, nick, log))
+    _safe_step("抽奖", lambda: t_lottery(s, uid, nick, log))
+    _safe_step("盲盒", lambda: t_blindbox(s, uid, nick, log))
+    _safe_step("Buddy信息", lambda: t_buddy_info(s, uid, nick, log))
+    _safe_step("旅行", lambda: t_travel(s, uid, nick, log))
+    _safe_step("兑换", lambda: t_redeem(s, uid, nick, log, streak.get("days")))
+    _safe_step("礼包补偿", lambda: t_gift_compensation(s, uid, nick, log))
+    _safe_step("首只Buddy", lambda: t_first_buddy(s, uid, nick, log))
+    _safe_step("补签", lambda: t_makeup(s, uid, nick, log))
+    _safe_step("工作台专家", lambda: t_workstation(s, uid, nick, log, tok))
+    _safe_step("新任务检测", lambda: t_unknown_tasks(s, uid, nick, log))
     # 领奖
     log("  🎁 ── 领奖 ──")
     r = s.get(BASE + "/v2/activity/growth/tasks", timeout=25, verify=False).json()
