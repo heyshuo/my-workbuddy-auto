@@ -30,16 +30,27 @@ k3s 的 CronJob 默认在北京时间 **07:00、12:00 和 23:30** 自动运行�
 
 ## 1. 获取 Token
 
-先在要提取凭据的那台机器上装 WorkBuddy 桌面端并登录一次。脚本只读取认证文件，不修改客户端登录状态，也不发送网络请求。提取成功不代表已通过服务端有效性验证。
+凭据的提取和注入分两条路径：
 
-**Windows（含 Windows Sandbox）**：直接用仓库里的 [`extract-token.ps1`](extract-token.ps1)。支持 5.6 以上的加密凭据，自动处理 5.12 的启动器结构。
+| 平台 | 做什么 | 用什么 |
+| --- | --- | --- |
+| Windows | 从已登录的 WorkBuddy 桌面端导出 `手机号:AT:RT` | `extract-token.ps1` |
+| Linux | 消费已导出的 `手机号:AT:RT`，注入容器 | 环境变量或 k3s Secret |
+
+Linux 容器本身不解密桌面端凭据。凭据要在 Windows 上导出一次，再传到运行环境。
+
+### Windows：导出凭据
+
+先在要提取凭据的机器上装 WorkBuddy 桌面端并登录一次。脚本只读取认证文件，不修改客户端登录状态，也不发送网络请求。提取成功不代表已通过服务端有效性验证。
+
+用仓库里的 [`extract-token.ps1`](extract-token.ps1)。支持 5.6 以上的加密凭据，自动处理 5.12 的启动器结构。
 
 ```powershell
 # 交互式输入手机号
 .\extract-token.ps1
 
 # 手机号和结果文件一次传齐，适合 Sandbox 映射到宿主机的文件夹
-.\extract-token.ps1 -Phone 13800138000 -OutFile C:\share\token.txt
+.\extract-token.ps1 -Phone 你的手机号 -OutFile C:\share\token.txt
 
 # 自动找不到客户端时手动指定
 .\extract-token.ps1 -WorkbuddyExe "D:\WorkBuddy\WorkBuddy.exe"
@@ -49,163 +60,27 @@ k3s 的 CronJob 默认在北京时间 **07:00、12:00 和 23:30** 自动运行�
 
 排查解密问题时可以用 [`diagnose-token.ps1`](diagnose-token.ps1)，它只输出客户端版本、认证文件结构和运行时绑定信息，不打印 token 或密钥。
 
-**macOS**：打开 Terminal，确认有 Python 3，完整复制下面代码块运行。
+### Linux：注入凭据
+
+Linux 没有 WorkBuddy 桌面端，不需要也不做本地解密。把 Windows 导出的 `手机号:AT:RT` 交给容器即可，两种方式：
+
+k3s 里存成 Secret，详见第 3 节：
 
 ```bash
-python3 - <<'PY'
-import json
-import os
-import plistlib
-import re
-import subprocess
-import sys
-from pathlib import Path
-
-def fail(msg):
-    sys.exit("提取失败：" + msg)
-
-try:
-    with open("/dev/tty", "w") as tty:
-        tty.write("请输入当前 WorkBuddy 账号的手机号：")
-        tty.flush()
-    with open("/dev/tty", "r") as tty:
-        phone = tty.readline().strip()
-except OSError:
-    fail("无法读取手机号，请在 Mac 终端运行。")
-if not re.fullmatch(r"\+?[0-9]{5,20}", phone):
-    fail("手机号为空或格式不正确。")
-
-path = Path.home() / "Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info"
-try:
-    data = json.loads(path.read_text(encoding="utf-8"))
-except Exception:
-    fail("无法读取认证文件，请先登录 WorkBuddy。")
-auth = data.get("auth") or {}
-values = {}
-for field in ("accessToken", "refreshToken"):
-    top = data.get(field)
-    values[field] = top if isinstance(top, str) and top else auth.get(field)
-    if values[field] is None:
-        fail("认证文件缺少 " + field)
-
-js = r"""
-const crypto = require('crypto');
-let input = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', s => input += s);
-process.stdin.on('end', () => {
-  let key;
-  try {
-    function decrypt(v) {
-      if (typeof v === 'string') return v;
-      if (!v || v.$wbEncrypted !== 1) throw Error('UNSUPPORTED_FORMAT');
-      const e = JSON.parse(Buffer.from(v.envelope,'base64').toString('utf8'));
-      if (e.suite !== 1) throw Error('UNSUPPORTED_SUITE');
-      if (!key) {
-        const p = JSON.parse(process._linkedBinding('electron_browser_workbuddy_storage').loggerGet());
-        if (p.version !== 1 || typeof p.atRestSecretKey !== 'string')
-          throw Error('RUNTIME_UNAVAILABLE');
-        key = crypto.createHash('sha256').update(p.atRestSecretKey,'utf8').digest();
-      }
-      if (crypto.createHash('sha256').update(key).digest('hex').slice(0,16) !== e.keyId)
-        throw Error('KEY_MISMATCH');
-      function lp(s) {
-        const b = Buffer.from(s,'utf8'), n = Buffer.alloc(4);
-        n.writeUInt32BE(b.length);
-        return Buffer.concat([n,b]);
-      }
-      const aad = Buffer.concat([
-        Buffer.from('WB-AAD\0','ascii'), Buffer.from([1]),
-        lp('WBEV1'), lp('sym-v1'), Buffer.from([0,0,0,1]),
-        lp(e.keyId), Buffer.from([2,0,0])
-      ]);
-      const c = crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(e.nonce,'base64'),{authTagLength:16});
-      c.setAAD(aad);
-      c.setAuthTag(Buffer.from(e.authTag,'base64'));
-      const plain = Buffer.concat([c.update(Buffer.from(e.ciphertext,'base64')),c.final()]);
-      try { return plain.toString('utf8'); }
-      finally { plain.fill(0); }
-    }
-    const result = {};
-    for (const [k,v] of Object.entries(JSON.parse(input))) result[k] = decrypt(v);
-    process.stdout.write(JSON.stringify({ok:true,result}));
-  } catch (e) {
-    const allowed = ['UNSUPPORTED_FORMAT','UNSUPPORTED_SUITE','RUNTIME_UNAVAILABLE','KEY_MISMATCH'];
-    process.stdout.write(JSON.stringify({
-      ok:false,error:allowed.includes(e.message) ? e.message : 'DECRYPT_FAILED'
-    }));
-  } finally {
-    if (key) key.fill(0);
-  }
-});
-"""
-
-if any(not isinstance(v, str) for v in values.values()):
-    executables = []
-    override = os.environ.get("WORKBUDDY_EXE")
-    if override:
-        executables.append(Path(override).expanduser())
-    else:
-        for root in (Path("/Applications"), Path.home() / "Applications"):
-            for bundle in root.glob("*.app"):
-                if "workbuddy" not in bundle.name.lower():
-                    continue
-                try:
-                    with (bundle / "Contents/Info.plist").open("rb") as f:
-                        name = plistlib.load(f)["CFBundleExecutable"]
-                    if Path(name).name == name:
-                        executables.append(bundle / "Contents/MacOS" / name)
-                except Exception:
-                    pass
-    executables = [p for p in executables if p.is_file()]
-    if not executables:
-        fail("未找到 WorkBuddy 客户端。")
-    env = os.environ.copy()
-    env["ELECTRON_RUN_AS_NODE"] = "1"
-    errors = []
-    for exe in executables:
-        try:
-            proc = subprocess.run(
-                [str(exe), "-e", js], input=json.dumps(values),
-                text=True, capture_output=True, env=env, timeout=20
-            )
-            result = json.loads(proc.stdout)
-            if result.get("ok"):
-                values = result["result"]
-                break
-            errors.append(result.get("error", "UNKNOWN"))
-        except subprocess.TimeoutExpired:
-            errors.append("TIMEOUT")
-        except Exception:
-            errors.append("RUNTIME_UNAVAILABLE")
-    else:
-        fail("解密未成功：" + ", ".join(errors))
-
-def normalize(v):
-    if not isinstance(v, str):
-        return ""
-    v = v.strip()
-    for _ in range(2):
-        try:
-            decoded = json.loads(v)
-        except (ValueError, TypeError):
-            break
-        if not isinstance(decoded, str):
-            break
-        v = decoded.strip()
-    return v
-
-at = normalize(values["accessToken"])
-rt = normalize(values["refreshToken"])
-for name, value in (("AT", at), ("RT", rt)):
-    if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value):
-        fail(name + " 为空或格式异常，未输出凭据。")
-
-print(f"{phone}:{at}:{rt}")
-PY
+kubectl create secret generic workbuddy-secrets \
+  --from-literal=WORKBUDDY_REFRESH_TOKEN='手机号:AT:RT'
 ```
 
-输出同样是 `手机号:AT:RT`。多个账号就分别提取，每行一条。
+本地 docker 直接传环境变量，详见第 7 节：
+
+```bash
+docker run --rm \
+  -v "$PWD/.wb-state:/data" \
+  -e WORKBUDDY_REFRESH_TOKEN='手机号:AT:RT' \
+  my-workbuddy-auto:test
+```
+
+多账号就写多行，每行一条 `手机号:AT:RT`。
 
 > [!IMPORTANT]
 > 这行凭据等同于账号密码。不要发到聊天群、不要写进公开仓库、不要截图发人。Windows Sandbox 关闭后会清空，记得先把结果存到宿主机。
@@ -219,8 +94,9 @@ PY
 | 触发条件 | 标签 |
 | --- | --- |
 | 推 `main` 分支 | `latest`、`main`、`sha-xxxxxxx` |
-| 推其他分支 | 分支名、`sha-xxxxxxx` |
 | 推 `v1.2.3` 标签 | `v1.2.3`、`sha-xxxxxxx` |
+
+工作流只在推送 `main` 或 `v*` 标签时触发。`latest` 无条件打在上，k3s 清单里用的就是这个标签。
 
 工作流用内置的 `GITHUB_TOKEN` 推 GHCR，不需要额外配置 Secret。但要确认 `Settings → Actions → General → Workflow permissions` 是 `Read and write permissions`，否则没有 `packages: write` 权限。
 
@@ -282,8 +158,6 @@ kubectl apply -f k8s/cronjob.yaml
 清单还建了一个 10Mi 的 PVC 挂到容器的 `/data`。续期后的 token 保存在这里，这个 PVC 不能删，删了就得重新从桌面端导一次凭据。
 
 镜像标签用的是 `latest`，拉取策略是 `Always`，每次 Job 都会去 GHCR 拉最新的 `latest` 镜像。
-
-这里有个前提：必须把 `main` 设为 GitHub 仓库的默认分支，`Docker` 工作流才会打出 `latest` 标签。如果默认分支还指向 `clean-template`，就到 `Settings → General → Default branch` 改成 `main`，然后重新触发一次 `Docker` 工作流。改完默认分支后，已有的 `latest` 不会自动补上，要重跑工作流。
 
 ## 5. 手动跑一次验证
 
