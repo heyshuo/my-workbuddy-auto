@@ -1,10 +1,10 @@
 # 🌱 WorkBuddy Auto
 
-> 把每天重复点击的工作交给 GitHub。  
-> 配置一次，云端自动签到、做任务、领奖励，不需要服务器，也不用一直开着电脑。
+> 把每天重复点击的工作交给容器。  
+> 配置一次，k3s 定时自动签到、做任务、领奖励，不需要一直开着电脑。
 
 ![Python](https://img.shields.io/badge/Python-3.11-blue)
-![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-Automation-2088FF)
+![Docker](https://img.shields.io/badge/Docker-Container-2496ED)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 ## ✨ 它能做什么
@@ -15,49 +15,41 @@
 | 🌱 成长任务 | 自动执行成长中心的云端任务 |
 | 🎮 互动玩法 | 支持抽奖、盲盒、Buddy、旅行、连签兑换、补签等玩法 |
 | 🔄 Token 续期 | 自动刷新 Token，并保存最新状态 |
-| 👥 多账号 | 一个 JSON 文件可保存多个账号 |
+| 👥 多账号 | 一个 Secret 可保存多个账号 |
 | 📣 消息通知 | 可选 PushPlus 微信通知 |
 
-GitHub Actions 默认在北京时间每天 **07:00、12:00 和 23:30** 自动运行。
+k3s 的 CronJob 默认在北京时间 **07:00、12:00 和 23:30** 自动运行，容器跑完就退出。
 
-## 🚀 五分钟部署
+## 🚀 部署概览
 
-### 1. 用模板创建自己的仓库
+整套东西由三部分组成：
 
-点击页面右上角：
+1. **镜像**：GitHub Actions 的 `Docker` 工作流把代码构建成镜像推到 GHCR
+2. **凭据**：从 WorkBuddy 桌面端导出一次，存进 k3s Secret
+3. **调度**：k3s 的两条 CronJob 按点拉起容器，续期状态存在 PVC 里
 
-```text
-Use this template
-→ Create a new repository
+## 1. 获取 Token
+
+先在要提取凭据的那台机器上装 WorkBuddy 桌面端并登录一次。脚本只读取认证文件，不修改客户端登录状态，也不发送网络请求。提取成功不代表已通过服务端有效性验证。
+
+**Windows（含 Windows Sandbox）**：直接用仓库里的 [`extract-token.ps1`](extract-token.ps1)。支持 5.6 以上的加密凭据，自动处理 5.12 的启动器结构。
+
+```powershell
+# 交互式输入手机号
+.\extract-token.ps1
+
+# 手机号和结果文件一次传齐，适合 Sandbox 映射到宿主机的文件夹
+.\extract-token.ps1 -Phone 13800138000 -OutFile C:\share\token.txt
+
+# 自动找不到客户端时手动指定
+.\extract-token.ps1 -WorkbuddyExe "D:\WorkBuddy\WorkBuddy.exe"
 ```
 
-+ 仓库名称可以随意填写
-+ 可见性必须选择 `Private`
-+ 最后点击 `Create repository`
+如果 PowerShell 提示执行策略禁止运行，先执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`。输出是一行 `手机号:AT:RT`，复制完整一行留着。
 
-> [!IMPORTANT]
-> 使用中的仓库必须保持私有。任务运行后会保存用于自动续期的 Token，不要把自己的运行仓库公开。
+排查解密问题时可以用 [`diagnose-token.ps1`](diagnose-token.ps1)，它只输出客户端版本、认证文件结构和运行时绑定信息，不打印 token 或密钥。
 
-### 2. 获取 Token
-
-先在电脑上安装并登录 WorkBuddy，进入主界面后再运行对应命令。按提示填写**当前登录账号的手机号**。
-
-以下四段命令均可**独立运行**，自行读取并处理本机凭据，不依赖其他命令或剪贴板已有内容。支持明文及受支持的 `$wbEncrypted / suite 1` 加密字段；其他客户端版本可能需要进一步适配。
-
-命令只读取认证文件，不修改客户端登录状态、不发送网络请求。加密字段通过本机 WorkBuddy 客户端运行时处理。提取成功不代表已通过服务端有效性验证。
-
-#### 首次配置：获取 手机号:AT:RT
-
-仅在首次配置 GitHub Secret 时，按系统选择下面一段命令。输出格式为 `手机号:AT:RT`，复制完整一行到第 3 步的 `WORKBUDDY_REFRESH_TOKEN`。
-
-> [!TIP]
-> Windows 用户可以直接用仓库里的 [`extract-token.ps1`](extract-token.ps1)，把脚本复制到 Windows Sandbox 环境运行即可，不必手动复制下面那一大段命令。脚本同样只读取认证文件、不修改客户端状态。
-> 如果 PowerShell 提示执行策略禁止运行，先执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`。
-
-<details>
-<summary><strong>🍎 macOS 获取命令（首次配置）</strong></summary>
-
-打开 Terminal，确认有 Python 3。完整复制代码块，包含第一行 `python3 - <<'PY'` 和最后一行 `PY`。
+**macOS**：打开 Terminal，确认有 Python 3，完整复制下面代码块运行。
 
 ```bash
 python3 - <<'PY'
@@ -213,681 +205,32 @@ print(f"{phone}:{at}:{rt}")
 PY
 ```
 
-</details>
+输出同样是 `手机号:AT:RT`。多个账号就分别提取，每行一条。
 
-<details>
-<summary><strong>🪟 Windows 获取命令（首次配置）</strong></summary>
+> [!IMPORTANT]
+> 这行凭据等同于账号密码。不要发到聊天群、不要写进公开仓库、不要截图发人。Windows Sandbox 关闭后会清空，记得先把结果存到宿主机。
 
-打开 **PowerShell（不是 CMD）**，完整复制代码块运行。不需要另装 Python 或 Node.js。成功后显示完整一行并尝试复制到剪贴板。
+## 2. 发布镜像到 GHCR
 
-```powershell
-& {
-    $ErrorActionPreference = "Stop"
-    try {
-        $phone = (Read-Host "请输入当前 WorkBuddy 账号的手机号").Trim()
-        if ($phone -notmatch '^\+?[0-9]{5,20}$') {
-            throw "手机号格式不正确"
-        }
-        $path = Join-Path $env:LOCALAPPDATA "CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info"
-        if (-not (Test-Path -LiteralPath $path)) {
-            throw "找不到认证文件，请先登录 WorkBuddy"
-        }
-        $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-        $tokens = @{}
-        foreach ($name in @("accessToken", "refreshToken")) {
-            if ($data.$name -is [string] -and $data.$name) {
-                $tokens[$name] = $data.$name
-            } else {
-                $tokens[$name] = $data.auth.$name
-            }
-            if ($null -eq $tokens[$name]) { throw "认证文件缺少 $name" }
-        }
+仓库里的 `.github/workflows/docker.yml` 会在推送到 `main`、`master` 或 `clean-template` 分支时，自动构建镜像推到 `ghcr.io/heyshuo/my-workbuddy-auto`。也可以在 `Actions` 页面手动点 `Docker → Run workflow` 触发。
 
-        $js = @'
-const crypto = require('crypto');
-let input = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', s => input += s);
-process.stdin.on('end', () => {
-  let key;
-  try {
-    function decrypt(v) {
-      if (typeof v === 'string') return v;
-      if (!v || v.$wbEncrypted !== 1) throw Error('UNSUPPORTED_FORMAT');
-      const e = JSON.parse(Buffer.from(v.envelope,'base64').toString('utf8'));
-      if (e.suite !== 1) throw Error('UNSUPPORTED_SUITE');
-      if (!key) {
-        const p = JSON.parse(process._linkedBinding('electron_browser_workbuddy_storage').loggerGet());
-        if (p.version !== 1 || typeof p.atRestSecretKey !== 'string')
-          throw Error('RUNTIME_UNAVAILABLE');
-        key = crypto.createHash('sha256').update(p.atRestSecretKey,'utf8').digest();
-      }
-      if (crypto.createHash('sha256').update(key).digest('hex').slice(0,16) !== e.keyId)
-        throw Error('KEY_MISMATCH');
-      function lp(s) {
-        const b = Buffer.from(s,'utf8'), n = Buffer.alloc(4);
-        n.writeUInt32BE(b.length);
-        return Buffer.concat([n,b]);
-      }
-      const aad = Buffer.concat([
-        Buffer.from('WB-AAD\0','ascii'), Buffer.from([1]),
-        lp('WBEV1'), lp('sym-v1'), Buffer.from([0,0,0,1]),
-        lp(e.keyId), Buffer.from([2,0,0])
-      ]);
-      const c = crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(e.nonce,'base64'),{authTagLength:16});
-      c.setAAD(aad);
-      c.setAuthTag(Buffer.from(e.authTag,'base64'));
-      const plain = Buffer.concat([c.update(Buffer.from(e.ciphertext,'base64')),c.final()]);
-      try { return plain.toString('utf8'); }
-      finally { plain.fill(0); }
-    }
-    const result = {};
-    for (const [k,v] of Object.entries(JSON.parse(input))) result[k] = decrypt(v);
-    process.stdout.write(JSON.stringify({ok:true,result}));
-  } catch (e) {
-    const allowed = ['UNSUPPORTED_FORMAT','UNSUPPORTED_SUITE','RUNTIME_UNAVAILABLE','KEY_MISMATCH'];
-    process.stdout.write(JSON.stringify({
-      ok:false,error:allowed.includes(e.message) ? e.message : 'DECRYPT_FAILED'
-    }));
-  } finally {
-    if (key) key.fill(0);
-  }
-});
-'@
-
-        $encrypted = @($tokens.Values | Where-Object { $_ -isnot [string] }).Count -gt 0
-        if ($encrypted) {
-            $paths = @()
-            if ($env:WORKBUDDY_EXE) {
-                $paths += $env:WORKBUDDY_EXE
-            } else {
-                $paths += @(
-                    "$env:LOCALAPPDATA\Programs\WorkBuddy\WorkBuddy.exe"
-                    "$env:LOCALAPPDATA\WorkBuddy\WorkBuddy.exe"
-                    "$env:ProgramFiles\WorkBuddy\WorkBuddy.exe"
-                    "${env:ProgramFiles(x86)}\WorkBuddy\WorkBuddy.exe"
-                )
-                foreach ($root in @(
-                    "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
-                    "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
-                    "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
-                )) {
-                    foreach ($app in (Get-ItemProperty $root -ErrorAction SilentlyContinue)) {
-                        if ($app.DisplayName -notlike "*WorkBuddy*") { continue }
-                        if ($app.InstallLocation) {
-                            $paths += Join-Path $app.InstallLocation "WorkBuddy.exe"
-                        }
-                        if ($app.DisplayIcon) {
-                            $icon = ([string]$app.DisplayIcon -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
-                            if ([IO.Path]::GetFileName($icon) -ieq "WorkBuddy.exe") {
-                                $paths += $icon
-                            }
-                        }
-                    }
-                }
-            }
-            $paths = @($paths | Where-Object {
-                Test-Path -LiteralPath $_ -PathType Leaf
-            } | Select-Object -Unique)
-            if ($paths.Count -eq 0) {
-                throw '找不到客户端。先运行 $env:WORKBUDDY_EXE="D:\实际路径\WorkBuddy.exe"，再重新运行整段代码'
-            }
-            $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($js))
-            $payload = $tokens | ConvertTo-Json -Depth 10 -Compress
-            $success = $false
-            $errors = @()
-            foreach ($exe in $paths) {
-                $process = New-Object System.Diagnostics.Process
-                try {
-                    $info = New-Object System.Diagnostics.ProcessStartInfo
-                    $info.FileName = $exe
-                    $info.Arguments = '-e "eval(Buffer.from(''' + $encoded + ''',''base64'').toString(''utf8''))"'
-                    $info.UseShellExecute = $false
-                    $info.CreateNoWindow = $true
-                    $info.RedirectStandardInput = $true
-                    $info.RedirectStandardOutput = $true
-                    $info.RedirectStandardError = $true
-                    $info.EnvironmentVariables["ELECTRON_RUN_AS_NODE"] = "1"
-                    $process.StartInfo = $info
-                    [void]$process.Start()
-                    $outTask = $process.StandardOutput.ReadToEndAsync()
-                    $errTask = $process.StandardError.ReadToEndAsync()
-                    $process.StandardInput.Write($payload)
-                    $process.StandardInput.Close()
-                    if (-not $process.WaitForExit(20000)) {
-                        $process.Kill()
-                        $errors += "TIMEOUT"
-                        continue
-                    }
-                    $reply = $outTask.GetAwaiter().GetResult() | ConvertFrom-Json
-                    [void]$errTask.GetAwaiter().GetResult()
-                    if ($reply.ok) {
-                        $tokens = @{
-                            accessToken = $reply.result.accessToken
-                            refreshToken = $reply.result.refreshToken
-                        }
-                        $success = $true
-                        break
-                    }
-                    $errors += [string]$reply.error
-                } catch {
-                    $errors += "RUNTIME_UNAVAILABLE"
-                } finally {
-                    $process.Dispose()
-                }
-            }
-            if (-not $success) { throw ("解密失败：" + ($errors -join ", ")) }
-        }
-
-        foreach ($name in @("accessToken", "refreshToken")) {
-            $v = $tokens[$name]
-            if ($v -isnot [string]) { throw "$name 类型异常" }
-            $v = $v.Trim()
-            for ($i = 0; $i -lt 2; $i++) {
-                try {
-                    $decoded = ConvertFrom-Json -InputObject $v -ErrorAction Stop
-                    if ($decoded -isnot [string]) { break }
-                    $v = $decoded.Trim()
-                } catch { break }
-            }
-            if (-not $v -or $v -cnotmatch '^[A-Za-z0-9._~+/-]+=*$') {
-                throw "$name 为空或格式异常"
-            }
-            $tokens[$name] = $v
-        }
-
-        $text = "{0}:{1}:{2}" -f $phone, $tokens["accessToken"], $tokens["refreshToken"]
-        Write-Output $text
-        try {
-            Set-Clipboard -Value $text -ErrorAction Stop
-            Write-Host "已复制到剪贴板，可以直接粘贴到 GitHub Secret。" -ForegroundColor Green
-        } catch {
-            Write-Host "自动复制失败，请手动复制上面的输出。" -ForegroundColor Yellow
-        }
-    } catch {
-        Write-Host ("提取失败：" + $_.Exception.Message) -ForegroundColor Red
-    }
-}
-```
-
-</details>
-
-#### 后续维护：生成 JSON 文件内容
-
-添加或更新账号时，再按系统选择下面一段命令。输出为完整 JSON，用于编辑私有仓库中的 `wb_refresh_tokens.json`，不要填入首次配置的 Secret。
-
-<details>
-<summary><strong>🍎 macOS 生成 JSON 命令（后续维护）</strong></summary>
-
-打开 Terminal，完整复制代码块运行。这段命令可独立执行，不需要先运行首次配置命令。
-
-```bash
-python3 - <<'PY'
-import json
-import os
-import plistlib
-import re
-import subprocess
-import sys
-from pathlib import Path
-
-def fail(msg):
-    sys.exit("提取失败：" + msg)
-
-try:
-    with open("/dev/tty", "w") as tty:
-        tty.write("请输入当前 WorkBuddy 账号的手机号：")
-        tty.flush()
-    with open("/dev/tty", "r") as tty:
-        phone = tty.readline().strip()
-except OSError:
-    fail("无法读取手机号，请在 Mac 终端运行。")
-if not re.fullmatch(r"\+?[0-9]{5,20}", phone):
-    fail("手机号为空或格式不正确。")
-
-path = Path.home() / "Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info"
-try:
-    data = json.loads(path.read_text(encoding="utf-8"))
-except Exception:
-    fail("无法读取认证文件，请先登录 WorkBuddy。")
-auth = data.get("auth") or {}
-values = {}
-for field in ("accessToken", "refreshToken"):
-    top = data.get(field)
-    values[field] = top if isinstance(top, str) and top else auth.get(field)
-    if values[field] is None:
-        fail("认证文件缺少 " + field)
-
-js = r"""
-const crypto = require('crypto');
-let input = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', s => input += s);
-process.stdin.on('end', () => {
-  let key;
-  try {
-    function decrypt(v) {
-      if (typeof v === 'string') return v;
-      if (!v || v.$wbEncrypted !== 1) throw Error('UNSUPPORTED_FORMAT');
-      const e = JSON.parse(Buffer.from(v.envelope,'base64').toString('utf8'));
-      if (e.suite !== 1) throw Error('UNSUPPORTED_SUITE');
-      if (!key) {
-        const p = JSON.parse(process._linkedBinding('electron_browser_workbuddy_storage').loggerGet());
-        if (p.version !== 1 || typeof p.atRestSecretKey !== 'string')
-          throw Error('RUNTIME_UNAVAILABLE');
-        key = crypto.createHash('sha256').update(p.atRestSecretKey,'utf8').digest();
-      }
-      if (crypto.createHash('sha256').update(key).digest('hex').slice(0,16) !== e.keyId)
-        throw Error('KEY_MISMATCH');
-      function lp(s) {
-        const b = Buffer.from(s,'utf8'), n = Buffer.alloc(4);
-        n.writeUInt32BE(b.length);
-        return Buffer.concat([n,b]);
-      }
-      const aad = Buffer.concat([
-        Buffer.from('WB-AAD\0','ascii'), Buffer.from([1]),
-        lp('WBEV1'), lp('sym-v1'), Buffer.from([0,0,0,1]),
-        lp(e.keyId), Buffer.from([2,0,0])
-      ]);
-      const c = crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(e.nonce,'base64'),{authTagLength:16});
-      c.setAAD(aad);
-      c.setAuthTag(Buffer.from(e.authTag,'base64'));
-      const plain = Buffer.concat([c.update(Buffer.from(e.ciphertext,'base64')),c.final()]);
-      try { return plain.toString('utf8'); }
-      finally { plain.fill(0); }
-    }
-    const result = {};
-    for (const [k,v] of Object.entries(JSON.parse(input))) result[k] = decrypt(v);
-    process.stdout.write(JSON.stringify({ok:true,result}));
-  } catch (e) {
-    const allowed = ['UNSUPPORTED_FORMAT','UNSUPPORTED_SUITE','RUNTIME_UNAVAILABLE','KEY_MISMATCH'];
-    process.stdout.write(JSON.stringify({
-      ok:false,error:allowed.includes(e.message) ? e.message : 'DECRYPT_FAILED'
-    }));
-  } finally {
-    if (key) key.fill(0);
-  }
-});
-"""
-
-if any(not isinstance(v, str) for v in values.values()):
-    executables = []
-    override = os.environ.get("WORKBUDDY_EXE")
-    if override:
-        executables.append(Path(override).expanduser())
-    else:
-        for root in (Path("/Applications"), Path.home() / "Applications"):
-            for bundle in root.glob("*.app"):
-                if "workbuddy" not in bundle.name.lower():
-                    continue
-                try:
-                    with (bundle / "Contents/Info.plist").open("rb") as f:
-                        name = plistlib.load(f)["CFBundleExecutable"]
-                    if Path(name).name == name:
-                        executables.append(bundle / "Contents/MacOS" / name)
-                except Exception:
-                    pass
-    executables = [p for p in executables if p.is_file()]
-    if not executables:
-        fail("未找到 WorkBuddy 客户端。")
-    env = os.environ.copy()
-    env["ELECTRON_RUN_AS_NODE"] = "1"
-    errors = []
-    for exe in executables:
-        try:
-            proc = subprocess.run(
-                [str(exe), "-e", js], input=json.dumps(values),
-                text=True, capture_output=True, env=env, timeout=20
-            )
-            result = json.loads(proc.stdout)
-            if result.get("ok"):
-                values = result["result"]
-                break
-            errors.append(result.get("error", "UNKNOWN"))
-        except subprocess.TimeoutExpired:
-            errors.append("TIMEOUT")
-        except Exception:
-            errors.append("RUNTIME_UNAVAILABLE")
-    else:
-        fail("解密未成功：" + ", ".join(errors))
-
-def normalize(v):
-    if not isinstance(v, str):
-        return ""
-    v = v.strip()
-    for _ in range(2):
-        try:
-            decoded = json.loads(v)
-        except (ValueError, TypeError):
-            break
-        if not isinstance(decoded, str):
-            break
-        v = decoded.strip()
-    return v
-
-at = normalize(values["accessToken"])
-rt = normalize(values["refreshToken"])
-for name, value in (("AT", at), ("RT", rt)):
-    if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value):
-        fail(name + " 为空或格式异常，未输出凭据。")
-
-result = {
-    phone: {
-        "refresh_token": rt,
-        "access_token": at
-    }
-}
-print(json.dumps(result, ensure_ascii=False, indent=2))
-PY
-```
-
-</details>
-
-<details>
-<summary><strong>🪟 Windows 生成 JSON 命令（后续维护）</strong></summary>
-
-打开 PowerShell，完整复制代码块运行。这段命令可独立执行，不读取剪贴板；成功后显示 JSON 并尝试复制到剪贴板。
-
-```powershell
-& {
-    $ErrorActionPreference = "Stop"
-    try {
-        $phone = (Read-Host "请输入当前 WorkBuddy 账号的手机号").Trim()
-        if ($phone -notmatch '^\+?[0-9]{5,20}$') {
-            throw "手机号格式不正确"
-        }
-        $path = Join-Path $env:LOCALAPPDATA "CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info"
-        if (-not (Test-Path -LiteralPath $path)) {
-            throw "找不到认证文件，请先登录 WorkBuddy"
-        }
-        $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-        $tokens = @{}
-        foreach ($name in @("accessToken", "refreshToken")) {
-            if ($data.$name -is [string] -and $data.$name) {
-                $tokens[$name] = $data.$name
-            } else {
-                $tokens[$name] = $data.auth.$name
-            }
-            if ($null -eq $tokens[$name]) { throw "认证文件缺少 $name" }
-        }
-
-        $js = @'
-const crypto = require('crypto');
-let input = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', s => input += s);
-process.stdin.on('end', () => {
-  let key;
-  try {
-    function decrypt(v) {
-      if (typeof v === 'string') return v;
-      if (!v || v.$wbEncrypted !== 1) throw Error('UNSUPPORTED_FORMAT');
-      const e = JSON.parse(Buffer.from(v.envelope,'base64').toString('utf8'));
-      if (e.suite !== 1) throw Error('UNSUPPORTED_SUITE');
-      if (!key) {
-        const p = JSON.parse(process._linkedBinding('electron_browser_workbuddy_storage').loggerGet());
-        if (p.version !== 1 || typeof p.atRestSecretKey !== 'string')
-          throw Error('RUNTIME_UNAVAILABLE');
-        key = crypto.createHash('sha256').update(p.atRestSecretKey,'utf8').digest();
-      }
-      if (crypto.createHash('sha256').update(key).digest('hex').slice(0,16) !== e.keyId)
-        throw Error('KEY_MISMATCH');
-      function lp(s) {
-        const b = Buffer.from(s,'utf8'), n = Buffer.alloc(4);
-        n.writeUInt32BE(b.length);
-        return Buffer.concat([n,b]);
-      }
-      const aad = Buffer.concat([
-        Buffer.from('WB-AAD\0','ascii'), Buffer.from([1]),
-        lp('WBEV1'), lp('sym-v1'), Buffer.from([0,0,0,1]),
-        lp(e.keyId), Buffer.from([2,0,0])
-      ]);
-      const c = crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(e.nonce,'base64'),{authTagLength:16});
-      c.setAAD(aad);
-      c.setAuthTag(Buffer.from(e.authTag,'base64'));
-      const plain = Buffer.concat([c.update(Buffer.from(e.ciphertext,'base64')),c.final()]);
-      try { return plain.toString('utf8'); }
-      finally { plain.fill(0); }
-    }
-    const result = {};
-    for (const [k,v] of Object.entries(JSON.parse(input))) result[k] = decrypt(v);
-    process.stdout.write(JSON.stringify({ok:true,result}));
-  } catch (e) {
-    const allowed = ['UNSUPPORTED_FORMAT','UNSUPPORTED_SUITE','RUNTIME_UNAVAILABLE','KEY_MISMATCH'];
-    process.stdout.write(JSON.stringify({
-      ok:false,error:allowed.includes(e.message) ? e.message : 'DECRYPT_FAILED'
-    }));
-  } finally {
-    if (key) key.fill(0);
-  }
-});
-'@
-
-        $encrypted = @($tokens.Values | Where-Object { $_ -isnot [string] }).Count -gt 0
-        if ($encrypted) {
-            $paths = @()
-            if ($env:WORKBUDDY_EXE) {
-                $paths += $env:WORKBUDDY_EXE
-            } else {
-                $paths += @(
-                    "$env:LOCALAPPDATA\Programs\WorkBuddy\WorkBuddy.exe"
-                    "$env:LOCALAPPDATA\WorkBuddy\WorkBuddy.exe"
-                    "$env:ProgramFiles\WorkBuddy\WorkBuddy.exe"
-                    "${env:ProgramFiles(x86)}\WorkBuddy\WorkBuddy.exe"
-                )
-                foreach ($root in @(
-                    "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
-                    "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"
-                    "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
-                )) {
-                    foreach ($app in (Get-ItemProperty $root -ErrorAction SilentlyContinue)) {
-                        if ($app.DisplayName -notlike "*WorkBuddy*") { continue }
-                        if ($app.InstallLocation) {
-                            $paths += Join-Path $app.InstallLocation "WorkBuddy.exe"
-                        }
-                        if ($app.DisplayIcon) {
-                            $icon = ([string]$app.DisplayIcon -replace ',\s*-?\d+\s*$', '').Trim().Trim('"')
-                            if ([IO.Path]::GetFileName($icon) -ieq "WorkBuddy.exe") {
-                                $paths += $icon
-                            }
-                        }
-                    }
-                }
-            }
-            $paths = @($paths | Where-Object {
-                Test-Path -LiteralPath $_ -PathType Leaf
-            } | Select-Object -Unique)
-            if ($paths.Count -eq 0) {
-                throw '找不到客户端。先运行 $env:WORKBUDDY_EXE="D:\实际路径\WorkBuddy.exe"，再重新运行整段代码'
-            }
-            $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($js))
-            $payload = $tokens | ConvertTo-Json -Depth 10 -Compress
-            $success = $false
-            $errors = @()
-            foreach ($exe in $paths) {
-                $process = New-Object System.Diagnostics.Process
-                try {
-                    $info = New-Object System.Diagnostics.ProcessStartInfo
-                    $info.FileName = $exe
-                    $info.Arguments = '-e "eval(Buffer.from(''' + $encoded + ''',''base64'').toString(''utf8''))"'
-                    $info.UseShellExecute = $false
-                    $info.CreateNoWindow = $true
-                    $info.RedirectStandardInput = $true
-                    $info.RedirectStandardOutput = $true
-                    $info.RedirectStandardError = $true
-                    $info.EnvironmentVariables["ELECTRON_RUN_AS_NODE"] = "1"
-                    $process.StartInfo = $info
-                    [void]$process.Start()
-                    $outTask = $process.StandardOutput.ReadToEndAsync()
-                    $errTask = $process.StandardError.ReadToEndAsync()
-                    $process.StandardInput.Write($payload)
-                    $process.StandardInput.Close()
-                    if (-not $process.WaitForExit(20000)) {
-                        $process.Kill()
-                        $errors += "TIMEOUT"
-                        continue
-                    }
-                    $reply = $outTask.GetAwaiter().GetResult() | ConvertFrom-Json
-                    [void]$errTask.GetAwaiter().GetResult()
-                    if ($reply.ok) {
-                        $tokens = @{
-                            accessToken = $reply.result.accessToken
-                            refreshToken = $reply.result.refreshToken
-                        }
-                        $success = $true
-                        break
-                    }
-                    $errors += [string]$reply.error
-                } catch {
-                    $errors += "RUNTIME_UNAVAILABLE"
-                } finally {
-                    $process.Dispose()
-                }
-            }
-            if (-not $success) { throw ("解密失败：" + ($errors -join ", ")) }
-        }
-
-        foreach ($name in @("accessToken", "refreshToken")) {
-            $v = $tokens[$name]
-            if ($v -isnot [string]) { throw "$name 类型异常" }
-            $v = $v.Trim()
-            for ($i = 0; $i -lt 2; $i++) {
-                try {
-                    $decoded = ConvertFrom-Json -InputObject $v -ErrorAction Stop
-                    if ($decoded -isnot [string]) { break }
-                    $v = $decoded.Trim()
-                } catch { break }
-            }
-            if (-not $v -or $v -cnotmatch '^[A-Za-z0-9._~+/-]+=*$') {
-                throw "$name 为空或格式异常"
-            }
-            $tokens[$name] = $v
-        }
-
-        $result = [ordered]@{}
-        $result[$phone] = [ordered]@{
-            refresh_token = $tokens["refreshToken"]
-            access_token = $tokens["accessToken"]
-        }
-        $text = $result | ConvertTo-Json -Depth 5
-        Write-Output $text
-        try {
-            Set-Clipboard -Value $text -ErrorAction Stop
-            Write-Host "JSON 已复制到剪贴板，可以直接粘贴。" -ForegroundColor Green
-        } catch {
-            Write-Host "自动复制失败，请手动复制上面的输出。" -ForegroundColor Yellow
-        }
-    } catch {
-        Write-Host ("提取失败：" + $_.Exception.Message) -ForegroundColor Red
-    }
-}
-```
-
-</details>
-
-JSON 输出示例：
-
-```json
-{
-  "你的手机号": {
-    "refresh_token": "你的 RT",
-    "access_token": "你的 AT"
-  }
-}
-```
-
-> 编辑多账号文件时，只添加或替换对应手机号节点，保留其他账号。`updated` 由签到脚本刷新成功后维护。
->
-> 找不到认证文件时，请先确认桌面端已登录。`KEY_MISMATCH` 表示客户端与凭据不匹配；`RUNTIME_UNAVAILABLE` 或 `DECRYPT_FAILED` 时需检查客户端路径、版本及格式支持。反馈错误时不要公开真实 Token。
-
-### 3. 把 Token 放进 GitHub Secret
-
-进入自己刚创建的私有仓库：
-
-```text
-Settings
-→ Secrets and variables
-→ Actions
-→ New repository secret
-```
-
-填写：
-
-```text
-Name: WORKBUDDY_REFRESH_TOKEN
-Secret: 手机号:AT:RT
-```
-
-运行第 2 步“首次配置”中的 macOS 或 Windows 命令，复制输出的完整一行；多个账号每行一个：
-
-```text
-手机号1:AT1:RT1
-手机号2:AT2:RT2
-```
-
-第 2 步“后续维护”输出的 JSON 用于编辑 `wb_refresh_tokens.json`，与首次配置命令相互独立，不需要改动 `daily.py`。
-
-需要微信通知时，可以再添加一个可选 Secret：
-
-```text
-Name: PUSHPLUS_TOKEN
-Secret: 你的 PushPlus Token
-```
-
-### 4. 允许 Actions 保存新 Token
-
-依次进入：
-
-```text
-Settings
-→ Actions
-→ General
-→ Workflow permissions
-```
-
-选择 `Read and write permissions`，然后点击 `Save`。
-
-### 5. 点一下，让它跑起来
-
-打开仓库的 `Actions` 页面：
-
-```text
-Daily
-→ Run workflow
-→ Run workflow
-```
-
-看到绿色对勾就说明部署成功 🎉
-
-之后它会按照设定时间自动运行，你不需要重复添加 Token，也不需要保持电脑开机。
-
-## 🐳 Docker + k3s 部署
-
-除了 GitHub Actions，也可以把脚本做成镜像，在 k3s 里用 CronJob 定时跑。容器每次跑完就退出，调度交给 k3s。
-
-### 1. 先停用 GitHub Actions 的定时
-
-如果你还在用原来的 `Daily` 工作流，先去仓库的 `Actions` 页面把它禁用。两套调度同时跑同一个账号会互相覆盖 token。
-
-### 2. 发布镜像到 GHCR
-
-仓库里新增了 `.github/workflows/docker.yml`，推送代码到 `main`、`master` 或 `clean-template` 分支会自动构建并推送镜像到 `ghcr.io/heyshuo/my-workbuddy-auto`。也可以在 `Actions` 页面手动点 `Docker → Run workflow` 触发。
-
-镜像标签规则：
+标签规则：
 
 | 触发条件 | 标签 |
 | --- | --- |
-| 推 `main` 分支 | `latest`、`main`、`sha-xxxxxxx` |
-| 推 `clean-template` 分支 | `clean-template`、`sha-xxxxxxx` |
+| 推默认分支 | `latest`、分支名、`sha-xxxxxxx` |
+| 推其他分支 | 分支名、`sha-xxxxxxx` |
 | 推 `v1.2.3` 标签 | `v1.2.3`、`sha-xxxxxxx` |
 
-不需要额外配置 Secret，工作流用内置的 `GITHUB_TOKEN` 推 GHCR。但要在仓库设置里确认 `Settings → Actions → General → Workflow permissions` 是 `Read and write permissions`，否则没有 `packages: write` 权限。
+工作流用内置的 `GITHUB_TOKEN` 推 GHCR，不需要额外配置 Secret。但要确认 `Settings → Actions → General → Workflow permissions` 是 `Read and write permissions`，否则没有 `packages: write` 权限。
 
-### 3. 准备凭据 Secret
+等 `Docker` 工作流跑完、GHCR 上确认有镜像之后，再往下走。
 
-清单里的资源都建在 `default` 命名空间，不用先创建命名空间。
+## 3. 准备 k3s 凭据
 
-创建一个 Secret，把账号凭据和可选的 PushPlus key 一起放进去。把 `手机号:AT:RT` 换成脚本导出的那一行，多个账号用换行分隔。`PUSHPLUS_TOKEN` 填 PushPlus 官网拿到的 token，不需要通知就留空字符串：
+k8s 资源都建在 `default` 命名空间，不用先建命名空间。
+
+创建一个 Secret，把账号凭据和可选的 PushPlus key 一起放进去。`PUSHPLUS_TOKEN` 填 PushPlus 官网拿到的 token，不需要通知就留空字符串：
 
 ```bash
 kubectl create secret generic workbuddy-secrets \
@@ -895,14 +238,14 @@ kubectl create secret generic workbuddy-secrets \
   --from-literal=PUSHPLUS_TOKEN='你的 PushPlus Token'
 ```
 
-这里的两项对应容器里的两个环境变量。清单通过 `secretKeyRef` 注入，并且都设了 `optional: true`，所以 Secret 里少一项也不会让 Pod 起不来。
+对应关系：
 
 | Secret 里的 key | 注入的环境变量 | 作用 |
 | --- | --- | --- |
 | `WORKBUDDY_REFRESH_TOKEN` | `WORKBUDDY_REFRESH_TOKEN` | 登录凭据，必填 |
 | `PUSHPLUS_TOKEN` | `PUSHPLUS_TOKEN` | PushPlus 微信通知，可选 |
 
-运行结果会在每次任务结束后推送到微信。想换 key、加上通知或去掉通知，直接改 Secret：
+两项都设了 `optional: true`，所以 Secret 里少一项也不会让 Pod 起不来。运行结果会在每次任务结束后推送到微信。想换 key 或加通知，直接改 Secret：
 
 ```bash
 kubectl create secret generic workbuddy-secrets \
@@ -911,7 +254,7 @@ kubectl create secret generic workbuddy-secrets \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-改完 Secret 后，下一次 Job 会用新值。运行中的 Job 不会自动重读。
+改完 Secret 后下一次 Job 会用新值，运行中的 Job 不会自动重读。
 
 如果 GHCR 仓库是私有的，k3s 节点需要 pull secret。到 GitHub `Settings → Developer settings → Personal access tokens` 生成一个带 `read:packages` 权限的 PAT，然后执行：
 
@@ -923,31 +266,33 @@ kubectl create secret docker-registry workbuddy-ghcr \
   --docker-email=你的邮箱
 ```
 
-### 4. 部署 CronJob
+## 4. 部署 CronJob
 
 ```bash
 kubectl apply -f k8s/cronjob.yaml
 ```
 
-清单里两条 CronJob 都带 `timeZone: Asia/Shanghai`，镜像标签用的是 `clean-template`，对应当前分支。等你把代码合到默认分支后，可以把标签改成 `latest`。
+清单里两条 CronJob 都带 `timeZone: Asia/Shanghai`：
 
 | CronJob | 北京时间 |
 | --- | --- |
 | `workbuddy-daily` | 每天 07:00、12:00 |
 | `workbuddy-night` | 每天 23:30 |
 
-清单还建了一个 10Mi 的 PVC，挂到容器的 `/data`。续期后的 token 保存在这里。这个 PVC 不能删，删了就等于从头开始。
+清单还建了一个 10Mi 的 PVC 挂到容器的 `/data`。续期后的 token 保存在这里，这个 PVC 不能删，删了就得重新从桌面端导一次凭据。
 
-### 5. 手动跑一次验证
+镜像标签当前写的是 `clean-template`，对应这个分支。等默认分支上的镜像发布成功后，可以改成 `latest`。默认策略是 `IfNotPresent`，如果沿用同一个 tag 更新了镜像，需要换一个新 tag 或把策略改成 `Always`。
+
+## 5. 手动跑一次验证
 
 ```bash
 kubectl create job --from=cronjob/workbuddy-daily workbuddy-manual
 kubectl logs -l job-name=workbuddy-manual -f
 ```
 
-看到任务完成、日志正常输出账号信息就说明部署成功。之后两个 CronJob 会按点自动跑。
+日志里出现账号数、积分、任务完成情况，就说明部署成功。之后两个 CronJob 会按点自动跑。
 
-### 6. 日常运维
+## 6. 日常运维
 
 查看最近的 Job：
 
@@ -955,13 +300,11 @@ kubectl logs -l job-name=workbuddy-manual -f
 kubectl get cronjob,job,pvc
 ```
 
-更新镜像后改 tag（比如换成新的 sha 标签），再应用清单，新 Job 会自动用新镜像：
+更新镜像后改 tag，再应用清单，新 Job 会自动用新镜像：
 
 ```bash
 kubectl apply -f k8s/cronjob.yaml
 ```
-
-默认策略是 `IfNotPresent`。如果沿用同一个 tag 更新了镜像，需要把策略改成 `Always`，或者换一个新 tag。
 
 查看续期状态，需要进任一 Job 的 Pod：
 
@@ -969,7 +312,9 @@ kubectl apply -f k8s/cronjob.yaml
 kubectl exec <pod-name> -- cat /data/wb_refresh_tokens.json
 ```
 
-### 7. 本地构建验证
+桌面任务（`RichMeow`、`skill_1`）在 Linux 容器里会自动跳过，这是预期行为。这两项要一次性在 Windows 桌面端完成。
+
+## 7. 本地构建验证
 
 不需要 k3s 也能先确认镜像能打出来：
 
@@ -984,110 +329,63 @@ docker run --rm my-workbuddy-auto:test --query
 docker run --rm \
   -v "$PWD/.wb-state:/data" \
   -e WORKBUDDY_REFRESH_TOKEN='手机号:AT:RT' \
+  -e PUSHPLUS_TOKEN='你的 PushPlus Token' \
   my-workbuddy-auto:test
 ```
 
-桌面任务（`RichMeow`、`skill_1`）在 Linux 容器里会自动跳过，这是预期行为，和 GitHub Actions 一样。这两项要一次性在 Windows 桌面端完成。
-
 ## 🔄 Token 为什么不用天天换
 
-第一次运行时，工作流会从 `WORKBUDDY_REFRESH_TOKEN` 读取账号信息。
+第一次运行时 PVC 是空的，容器从 Secret 读取初始 token，刷新后写进 `/data` 的续期池。
 
-运行成功后，它会：
+后续运行会恢复这份续期池，并忽略 Secret 里的初始 token，改用轮换后的凭据。距上次刷新超过 10 天，或 AT 在 7 天内过期时，会自动续期并形成滚动循环。
 
-```text
-读取初始 Token
-→ 自动刷新
-→ 生成 wb_refresh_tokens.json
-→ 保存最新 Token
-→ 下次继续使用
-```
+所以正常情况下 Secret 只需要配置一次。只有认证彻底失效时才需要重新从桌面端导出凭据并更新 Secret。
 
-所以正常情况下环境变量只需要配置一次。首次成功运行后，工作流会优先读取私有仓库中的 `wb_refresh_tokens.json`，并持续更新它。
-
-### 后续添加或更换账号：直接生成 JSON
-
-完成首次环境变量配置并成功运行后，后续不需要再修改 `WORKBUDDY_REFRESH_TOKEN`。登录需要添加或更新的 WorkBuddy 桌面账号，重新运行第 2 步对应的 macOS 或 Windows 命令；终端会直接输出可复制的完整 JSON。
-
-从终端输出开头的 `{` 到结尾的 `}` 全部复制，然后在私有仓库中编辑 `wb_refresh_tokens.json`。
-
-单账号模板：
-
-```json
-{
-  "手机号1": {
-    "refresh_token": "RT1",
-    "access_token": "AT1"
-  }
-}
-```
-
-多账号模板：
-
-```json
-{
-  "手机号1": {
-    "refresh_token": "RT1",
-    "access_token": "AT1"
-  },
-  "手机号2": {
-    "refresh_token": "RT2",
-    "access_token": "AT2"
-  }
-}
-```
-
-> [!IMPORTANT]
-> 多个账号必须写在同一个 JSON 最外层对象中。除最后一个账号外，每个账号结束的 `}` 后都要加英文逗号 `,`。不要把两个带外层 `{}` 的完整 JSON 直接首尾拼接。
-
-添加新账号时保留原有节点并插入新节点；更新同一账号时，只替换对应手机号节点。提交后手动运行一次 `Daily` 验证，日志应显示正确的账号数量。
-
-可参考仓库中的 [`wb_refresh_tokens.example.jsonc`](wb_refresh_tokens.example.jsonc)。它带有说明注释，仅供阅读；实际运行的 `wb_refresh_tokens.json` 必须保持标准 JSON，不能包含 `//` 或 `#` 注释。
+多账号写在同一个 `WORKBUDDY_REFRESH_TOKEN` 里，每行一条 `手机号:AT:RT`。
 
 ## 📁 仓库里有什么
 
 ```text
-.github/workflows/daily.yml  GitHub Actions 签到工作流
-.github/workflows/docker.yml GitHub Actions 镜像发布工作流
-extract-token.ps1            Windows 凭据提取脚本
+.github/workflows/docker.yml  GHCR 镜像构建发布工作流
 Dockerfile                   容器镜像定义
 .dockerignore                镜像构建忽略规则
+.gitattributes               换行符规则，保证 shell 脚本在 Linux 是 LF
 docker-entrypoint.sh         容器入口脚本，负责状态恢复和保存
+extract-token.ps1            Windows 凭据提取脚本
+diagnose-token.ps1           凭据解密诊断脚本
 k8s/cronjob.yaml             k3s 的 PVC 和两条 CronJob（default 命名空间）
 daily.py                     主程序
 requirements.txt             Python 依赖
-wb_refresh_tokens.example.jsonc  多账号填写示例（带注释，不参与运行）
 LICENSE                      开源许可证
 ```
 
 ## 🔐 请认真看这几条
 
-+ 从模板创建的运行仓库必须保持 `Private`
-+ 不要公开手机号、AT、RT 或 `wb_refresh_tokens.json`
-+ 真实 Token 只能放在私有仓库的 `wb_refresh_tokens.json`，不要写进 README、脚本或工作流文件
-+ 不要让多个仓库同时运行同一个账号，否则 Token 可能互相覆盖
-+ 更换仓库前，先停用旧仓库的 Actions
+- 不要公开手机号、AT、RT 或 `wb_refresh_tokens.json`
+- 真实凭据只放在私有环境的 Secret 和 PVC 里，不要写进 README、脚本或工作流文件
+- 不要让多个集群或仓库同时运行同一个账号，否则 Token 可能互相覆盖
+- 更换运行环境前，先停掉旧处的定时
 
 ## ❓ 常见问题
 
 <details>
 <summary><strong>为什么有些桌面任务没有执行？</strong></summary>
 
-GitHub Actions 使用 Linux。只能在 Windows 桌面端完成的任务会自动跳过，其他云端任务仍会正常运行。
+容器是 Linux，只能在 Windows 桌面端完成的任务会自动跳过，其他云端任务仍会正常运行。
 
 </details>
 
 <details>
 <summary><strong>为什么提示找不到认证文件？</strong></summary>
 
-请先登录 WorkBuddy 桌面端并进入主界面，然后重新运行获取 Token 的命令。
+请先登录 WorkBuddy 桌面端并进入主界面，然后重新运行提取脚本。
 
 </details>
 
 <details>
 <summary><strong>以后还需要重新添加 Token 吗？</strong></summary>
 
-通常不需要。工作流会自动刷新并保存最新 Token；只有认证彻底失效时才需要重新获取。
+通常不需要。容器会自动刷新并保存最新 Token；只有认证彻底失效时才需要重新获取。
 
 </details>
 
