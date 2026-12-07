@@ -212,13 +212,13 @@ PY
 
 ## 2. 发布镜像到 GHCR
 
-仓库里的 `.github/workflows/docker.yml` 会在推送到 `main`、`master` 或 `clean-template` 分支时，自动构建镜像推到 `ghcr.io/heyshuo/my-workbuddy-auto`。也可以在 `Actions` 页面手动点 `Docker → Run workflow` 触发。
+仓库里的 `.github/workflows/docker.yml` 会在推送到 `main` 分支时，自动构建镜像推到 `ghcr.io/heyshuo/my-workbuddy-auto`。也可以在 `Actions` 页面手动点 `Docker → Run workflow` 触发。
 
 标签规则：
 
 | 触发条件 | 标签 |
 | --- | --- |
-| 推默认分支 | `latest`、分支名、`sha-xxxxxxx` |
+| 推 `main` 分支 | `latest`、`main`、`sha-xxxxxxx` |
 | 推其他分支 | 分支名、`sha-xxxxxxx` |
 | 推 `v1.2.3` 标签 | `v1.2.3`、`sha-xxxxxxx` |
 
