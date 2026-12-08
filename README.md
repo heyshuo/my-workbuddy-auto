@@ -16,7 +16,7 @@
 | 🎮 互动玩法 | 支持抽奖、盲盒、Buddy、旅行、连签兑换、补签等玩法 |
 | 🔄 Token 续期 | 自动刷新 Token，并保存最新状态 |
 | 👥 多账号 | 一个 Secret 可保存多个账号 |
-| 📣 消息通知 | 可选 PushPlus 微信通知 |
+| 📣 出错通知 | 仅在执行失败时推送 PushPlus 微信通知 |
 
 k3s 的 CronJob 默认在北京时间 **07:00、12:00 和 23:30** 自动运行，容器跑完就退出。
 
@@ -119,9 +119,16 @@ kubectl create secret generic workbuddy-secrets \
 | Secret 里的 key | 注入的环境变量 | 作用 |
 | --- | --- | --- |
 | `WORKBUDDY_REFRESH_TOKEN` | `WORKBUDDY_REFRESH_TOKEN` | 登录凭据，必填 |
-| `PUSHPLUS_TOKEN` | `PUSHPLUS_TOKEN` | PushPlus 微信通知，可选 |
+| `PUSHPLUS_TOKEN` | `PUSHPLUS_TOKEN` | PushPlus 微信通知（仅出错时发送），可选 |
 
-两项都设了 `optional: true`，所以 Secret 里少一项也不会让 Pod 起不来。运行结果会在每次任务结束后推送到微信。想换 key 或加通知，直接改 Secret：
+两项都设了 `optional: true`，所以 Secret 里少一项也不会让 Pod 起不来。
+
+通知只在出错时发送，运行成功不会收到消息。判断标准有两类：
+
+- **账号级失败**：账号整体执行不下去，比如认证失效、查询接口 5xx。这种情况 Job 会被标记为 Failed，退出码 1。
+- **任务步骤失败**：某个任务报错但流程继续，比如某个接口临时 400。这种情况只发通知，Job 仍然显示 Completed，退出码 0。
+
+区分两者的原因：临时抖动不该让 `kubectl get job` 里堆满失败记录，但你有权知道它发生过。想换 key 或关掉通知，直接改 Secret：
 
 ```bash
 kubectl create secret generic workbuddy-secrets \

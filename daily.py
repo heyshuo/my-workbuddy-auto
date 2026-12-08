@@ -14,7 +14,7 @@
    🎮 8 项互动玩法   抽奖、盲盒、Buddy、派猫猫旅行、连签兑换、补签卡、礼包补偿、徽章
    💰 三类查询       积分套餐（剩余/总量/已用）、用量统计、成长数据（等级/连签/能量）
    🎁 自动领奖       扫描全部已完成任务，自动领取积分与能量
-   📢 推送通知       可选 PUSHPLUS_TOKEN，运行结果推送到微信
+   📢 出错通知       可选 PUSHPLUS_TOKEN，仅在执行失败时推送到微信
    🧩 幂等安全       重复运行只补缺口，不会重复领取或重复操作
    🐧 青龙友好       非 Windows 自动跳过桌面任务，纯 API 部分直接跑
 
@@ -33,7 +33,7 @@
 
 🔑 环境变量
    WORKBUDDY_REFRESH_TOKEN   【必填】多账号刷新令牌，换行分隔
-   PUSHPLUS_TOKEN            【可选】推送通知
+   PUSHPLUS_TOKEN            【可选】出错时推送微信通知
 
 获取变量值（首次必看）
    第一步：在电脑上安装并登录 WorkBuddy 桌面端
@@ -1610,12 +1610,15 @@ def run_account(idx, acc, do_desktop):
         log("── 桌面任务跳过(--no-desktop): RichMeow=%s skill_1=%s ──" % (need_rich, need_skill))
     # 任务
     log("  ☁️ ── 云端任务 ──")
+    step_errors = []
+
     def _safe_step(name, fn):
         try:
             fn()
         except Exception as exc:
             resp = getattr(exc, "response", None)
             detail = "HTTP %s" % resp.status_code if resp is not None else type(exc).__name__
+            step_errors.append("%s(%s)" % (name, detail))
             log("   ⚠️%s异常(%s)，继续其他任务" % (name, detail))
 
     _safe_step("接受任务", lambda: t_accept_all(s, uid, nick, log))
@@ -1658,7 +1661,8 @@ def run_account(idx, acc, do_desktop):
     rest = [t.get("task_code") for t in st_all if isinstance(t, dict) and t.get("accept_status") not in ("claimed", "completed")]
     prof2 = s.get(BASE + "/v2/activity/growth/profile", timeout=25, verify=False).json().get("data", {})
     summary.update({"done": done, "total": len(st_all), "rest": rest,
-                    "level": prof2.get("level", "?"), "energy": energy})
+                    "level": prof2.get("level", "?"), "energy": energy,
+                    "step_errors": step_errors})
     log("🏁 %s: 完成%s/%s 等级%s 剩余: %s" % (acc.get("note", ""), done, len(st_all), prof2.get("level", "?"),
                                              ", ".join(rest) if rest else "无"))
     return msgs, summary
@@ -1720,6 +1724,33 @@ def build_summary(summaries):
 
 
 # ---------- 推送通知（内置 PushPlus，无需外部模块） ----------
+def has_failures(summaries):
+    """账号级错误或任务步骤异常都算失败。"""
+    for sm in summaries:
+        if sm.get("error"):
+            return True
+        if sm.get("step_errors"):
+            return True
+    return False
+
+
+def build_failure_report(summaries):
+    """只列出失败信息，供出错时推送。成功数据不进通知。"""
+    lines = ["❌ WorkBuddy 执行失败", ""]
+    for sm in sorted(summaries, key=lambda x: x.get("idx", 0)):
+        idx = sm.get("idx", 0)
+        if sm.get("error"):
+            lines.append("账号%d 执行失败: %s" % (idx, sm["error"]))
+            continue
+        steps = sm.get("step_errors") or []
+        if steps:
+            lines.append("账号%d 失败步骤: %s" % (idx, ", ".join(steps)))
+    if len(lines) == 2:
+        lines.append("检测到失败，但未记录具体原因，请查看运行日志。")
+    lines.extend(["", "🕐 %s" % time.strftime("%Y-%m-%d %H:%M")])
+    return chr(10).join(lines)
+
+
 def send_notify(title, content):
     """PushPlus 推送；未配置 PUSHPLUS_TOKEN 则跳过"""
     token = os.environ.get("PUSHPLUS_TOKEN", "").strip()
@@ -1782,9 +1813,10 @@ def main():
             msgs_part, sm = run_account_safely(i + 1, acc, do_desktop)
             all_msgs.extend(msgs_part)
             summaries.append(sm)
-    # 推送摘要（完整日志见青龙日志/控制台）
-    send_notify("🌱 WorkBuddy 签到报告", build_summary(summaries))
+    # 仅在出错时推送；成功不打扰
     failed = [str(sm["idx"]) for sm in summaries if sm.get("error")]
+    if has_failures(summaries):
+        send_notify("❌ WorkBuddy 执行失败", build_failure_report(summaries))
     if failed:
         print("::error::WorkBuddy account(s) failed: %s; see job logs" % ", ".join(failed), flush=True)
         sys.exit(1)
